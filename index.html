@@ -223,6 +223,8 @@
 
         <div class="manche-buttons" id="manche-container"></div>
 
+        <div id="course-info-bar" style="display:none; background:#e8f1fa; border:1px solid #b6d4fe; color:#004085; padding:10px 16px; border-radius:8px; margin-bottom:14px; font-weight:bold; font-size:14px; text-align:center;"></div>
+
         <div class="board-container">
             <table>
                 <thead id="tab-head">
@@ -432,6 +434,7 @@
         appData = data;
         if (appData && Array.isArray(appData.squadre)) {
             appData.squadre.forEach(sq => {
+if(!sq) return;
                 if (sq.membri && sq.membri.length === 3) {
                     let countL = 0, countS = 0;
                     sq.membri.forEach(m => {
@@ -587,12 +590,17 @@ function cambiaManche(nome) {
     }
 
     function getQualificaTesto(penalita, esito) {
+        if (esito === 'FTMAX') return { testo: "Elim. (TPM)", colore: "#ffffff", bg: "#dc3545" };
         if (['E','A','DIS','ABS'].includes(esito)) return { testo: esito, colore: "#ffffff", bg: "#dc3545" };
         if (penalita === 0) return { testo: "Ecc. Netto", colore: "#ffffff", bg: "#198754" }; 
         if (penalita > 0 && penalita <= 5.99) return { testo: "Eccellente", colore: "#ffffff", bg: "#20c997" };
         if (penalita >= 6.00 && penalita <= 15.99) return { testo: "Molto Buono", colore: "#000000", bg: "#ffc107" }; 
         if (penalita >= 16.00 && penalita <= 25.99) return { testo: "Buono", colore: "#ffffff", bg: "#fd7e14" };
         return { testo: "N.C.", colore: "#ffffff", bg: "#6c757d" }; 
+    }
+
+    function isQualificaNC(penalita, isOut) {
+        return !isOut && penalita > 25.99;
     }
 
     function formattaTempo(val) {
@@ -603,12 +611,166 @@ function cambiaManche(nome) {
         return v;
     }
 
+    function formattaDecimaleLive(val) {
+        if (!val) return "";
+        let str = val.toString();
+        if (str.endsWith('.00')) str = str.slice(0, -3);
+        if (str.endsWith(':00')) str = str.slice(0, -3);
+        return str.replace('.', ',');
+    }
+
+    function getLunghezzaPercorso(manche, cls, alt) {
+        if (!manche || !appData || !appData.percorsi || !appData.percorsi[manche]) return 0;
+        let clsDB = (cls === 'Triathlon') ? 'Senior' : cls;
+        let p1 = (appData.percorsi[manche][cls] && appData.percorsi[manche][cls][alt]) ? appData.percorsi[manche][cls][alt] : null;
+        let p2 = (appData.percorsi[manche][clsDB] && appData.percorsi[manche][clsDB][alt]) ? appData.percorsi[manche][clsDB][alt] : null;
+        let raw = (p1 && p1.lunghezza) ? p1.lunghezza : ((p2 && p2.lunghezza) ? p2.lunghezza : "");
+        let lun = parseFloat(String(raw).replace(',', '.'));
+        if (!isNaN(lun) && lun > 0) return lun;
+        let objCls = appData.percorsi[manche][cls] || appData.percorsi[manche][clsDB] || {};
+        for (let k in objCls) {
+            let v = parseFloat(String((objCls[k] && objCls[k].lunghezza) || "").replace(',', '.'));
+            if (!isNaN(v) && v > 0) return v;
+        }
+        return 0;
+    }
+
+    function calcolaTPM(manche, cls, alt) {
+        if (!manche) return null;
+        if (manche.includes("Snooker") || manche.includes("Gambler")) return null;
+        if (cls === "Paragility" || manche === "Agility Open Paragility") return null;
+        if (cls === "Triathlon" || manche.includes("Triathlon")) return null;
+        let lun = getLunghezzaPercorso(manche, cls, alt);
+        if (!(lun > 0)) return null;
+        if (manche.includes("Agility")) return Math.round((lun / 2.50) * 100) / 100;
+        if (manche.includes("Jumping")) return Math.round((lun / 3.00) * 100) / 100;
+        return null;
+    }
+
+    function checkTPM(manche, cls, alt, tempoFloat) {
+        let tpm = calcolaTPM(manche, cls, alt);
+        let isFTMax = (tpm !== null && tempoFloat > 0 && tempoFloat > tpm);
+        return { tpm: tpm, isFTMax: isFTMax };
+    }
+
+    function calcolaVelocita(lunghezzaVal, tempoFloat, isOut) {
+        if (isOut || !(tempoFloat > 0)) return "-";
+        let lun = parseFloat(String(lunghezzaVal || "").replace(',', '.'));
+        if (isNaN(lun) || !(lun > 0)) return "-";
+        return (lun / tempoFloat).toFixed(2).replace('.', ',');
+    }
+
+    function getManchesTriathlonAttiveLive() {
+        const allT = ["Triathlon T1", "Triathlon T2", "Triathlon T3"];
+        if (appData && appData.ringManches && Array.isArray(appData.ringManches["Triathlon"]) && appData.ringManches["Triathlon"].length > 0) {
+            let att = allT.filter(m => appData.ringManches["Triathlon"].includes(m));
+            if (att.length > 0) return att;
+        }
+        if (appData && appData.liveManches && Array.isArray(appData.liveManches["Triathlon"])) {
+            let att = allT.filter(m => appData.liveManches["Triathlon"].includes(m));
+            if (att.length > 0) return att;
+        }
+        return ["Triathlon T3"];
+    }
+
+    function calcolaScoreT3Squadra(sq) {
+        let manche = 'Triathlon T3';
+        let m1 = sq.membri && sq.membri[0] ? sq.membri[0] : null;
+        if (!m1) return { score: 300, completato: false, tSquadra: 0 };
+        let d1 = (appData.risultati[manche] && appData.risultati[manche][m1.pett]) ? appData.risultati[manche][m1.pett] : {};
+        let tSquadra = parseFloat(formattaTempo(d1.tempo).replace(',', '.')) || 0;
+        let hasAnyEsito = sq.membri.some(m => {
+            let dm = (appData.risultati[manche] && appData.risultati[manche][m.pett]) ? appData.risultati[manche][m.pett] : null;
+            return dm && ['E', 'A', 'DIS', 'ABS'].includes(dm.esito);
+        });
+        let isCompleted = (tSquadra > 0 || hasAnyEsito);
+        if (!isCompleted) return { score: 300, completato: false, tSquadra: 0 };
+        // Zero SCT e zero TPM su tutto il Triathlon
+        let penT3 = tSquadra;
+        sq.membri.forEach(m => {
+            let d = (appData.risultati[manche] && appData.risultati[manche][m.pett]) ? appData.risultati[manche][m.pett] : {};
+            if (['E', 'A', 'DIS', 'ABS'].includes(d.esito)) penT3 += 100;
+            else penT3 += ((parseInt(d.err) || 0) * 5) + ((parseInt(d.rif) || 0) * 5);
+        });
+        return { score: penT3, completato: true, tSquadra: tSquadra };
+    }
+
+    function calcolaScoreIndivTriaSquadra(sq, manche) {
+        let score = 0;
+        let ranCount = 0;
+        (sq.membri || []).forEach(m => {
+            let d = (appData.risultati[manche] && appData.risultati[manche][m.pett]) ? appData.risultati[manche][m.pett] : {};
+            let tDog = parseFloat(formattaTempo(d.tempo).replace(',', '.')) || 0;
+            let isOut = ['E', 'A', 'DIS', 'ABS'].includes(d.esito);
+            if (isOut) {
+                score += 100;
+                ranCount++;
+            } else if (tDog > 0) {
+                score += tDog + ((parseInt(d.err) || 0) * 5) + ((parseInt(d.rif) || 0) * 5);
+                ranCount++;
+            }
+        });
+        return { score: score, completato: (ranCount === (sq.membri || []).length && ranCount > 0) };
+    }
+
+    function calcolaScoreTotaleTriathlon(sq) {
+        let attive = getManchesTriathlonAttiveLive();
+        let tot = 0;
+        let allComp = true;
+        let det = [];
+        attive.forEach(m => {
+            let res = (m === 'Triathlon T3') ? calcolaScoreT3Squadra(sq) : calcolaScoreIndivTriaSquadra(sq, m);
+            let shortName = m.replace('Triathlon ', '');
+            if (res.completato) {
+                tot += res.score;
+                det.push(`${shortName}: ${res.score.toFixed(3).replace('.', ',')}`);
+            } else {
+                allComp = false;
+                det.push(`${shortName}: INC`);
+            }
+        });
+        return { score: allComp ? tot : 300 * attive.length, completato: allComp, dettaglio: det.join(" | "), manchesAttive: attive };
+    }
+
+    function aggiornaCourseInfoBar(manche, cls, alt) {
+        let bar = document.getElementById('course-info-bar');
+        if (!bar) return;
+        if (!manche || manche.includes("🏆") || manche.includes("Snooker") || manche.includes("Gambler")) {
+            bar.style.display = 'none';
+            return;
+        }
+        let isTria = manche.includes("Triathlon");
+        let clsDB = isTria ? "Senior" : cls;
+        let altDB = (manche === "Triathlon T3") ? "Medium" : alt;
+        let p_dati = (appData.percorsi && appData.percorsi[manche] && appData.percorsi[manche][clsDB] && appData.percorsi[manche][clsDB][altDB])
+            ? appData.percorsi[manche][clsDB][altDB]
+            : {};
+        let parts = [];
+        if (!isTria) {
+            let tpsStr = (p_dati.tps && p_dati.tps !== "-") ? (formattaDecimaleLive(p_dati.tps) + " sec") : "---";
+            parts.push(`TPS: ${tpsStr}`);
+            let tpmVal = calcolaTPM(manche, cls, alt);
+            if (tpmVal !== null) {
+                parts.push(`TPM: ${tpmVal.toFixed(2).replace('.', ',')} sec`);
+            }
+        }
+        let lun = getLunghezzaPercorso(manche, clsDB, altDB);
+        if (lun > 0) parts.push(`Lunghezza: ${lun} m`);
+        if (p_dati.giudice && p_dati.giudice !== "---") parts.push(`Giudice: ${p_dati.giudice}`);
+        if (parts.length > 0) {
+            bar.innerText = parts.join("  |  ");
+            bar.style.display = 'block';
+        } else {
+            bar.style.display = 'none';
+        }
+    }
+
     function creaRigaTabellaHTML(item, rankNum, isGame, cls, manche = "") {
         let c = item.caneOrig;
         let d = item.datiCorsa;
         
         let rankText = "-"; let rankClass = "rank-badge";
-        if (item.hasT && !item.isOut) {
+        if (item.hasT && !item.isOut && !item.isNC && rankNum) {
             rankText = rankNum;
             if (rankNum === 1) rankClass += " rank-1";
             if (rankNum === 2) rankClass += " rank-2";
@@ -623,8 +785,8 @@ function cambiaManche(nome) {
         
         let nomeCaneHtml = `<div style="font-weight:900; font-size:17px; color:var(--primary);">${c.conduttore} - ${c.cane} ${strWild}${badgePara}${badgeVet}</div><div style="font-size:13px; color:#6c757d; margin-top:2px;">${c.club || ''}${strTeam}</div>`;
         
-        let bgRow = item.isOut ? "background-color: #fff5f5;" : (item.hasT ? "background-color: #f8fff9;" : "");
-        let tempoFormattato = (item.hasT && !item.isOut) ? item.t.toFixed(2).replace('.',',') : "-";
+        let bgRow = item.isOut ? "background-color: #fff5f5;" : (item.isNC ? "background-color: #f1f3f5;" : (item.hasT ? "background-color: #f8fff9;" : ""));
+        let tempoFormattato = (item.hasT && (!item.isOut || item.isFTMax)) ? item.t.toFixed(2).replace('.',',') : "-";
         
         let ordBadge = `<span class="badge-pos" style="background:#198754; color:white; width:35px; height:35px; font-size:16px;">${item.ordStart !== 999 ? item.ordStart : '-'}</span>`;
         let tr = `<tr style="${bgRow}">
@@ -646,16 +808,18 @@ function cambiaManche(nome) {
             let err = (item.hasT && !item.isOut) ? (d.err || "0") : "-";
             let rif = (item.hasT && !item.isOut) ? (d.rif || "0") : "-";
             let scoreColor = item.isOut ? "var(--danger)" : "var(--primary)";
+            let velUI = item.velStr || "-";
             
             tr += `
+                <td style="font-size:15px; font-weight:bold; color:#495057;">${velUI}</td>
                 <td style="font-size:16px; font-weight:bold;">${err}</td>
                 <td style="font-size:16px; font-weight:bold;">${rif}</td>
                 <td style="font-size:20px; font-weight:900; color:${scoreColor};">${item.textRisultato}</td>
             `;
-            if (!manche.includes("Biathlon")) {
+            if (!manche.includes("Biathlon") && !manche.includes("Triathlon")) {
                 let qualHtml = `<span style="color:#6c757d; font-weight: bold;">-</span>`;
                 if (item.hasT || item.isOut) {
-                    let q = getQualificaTesto(item.scoreF, item.isOut ? item.textRisultato : "");
+                    let q = getQualificaTesto(item.scoreF, item.isFTMax ? "FTMAX" : (item.isOut ? item.esitoEff : ""));
                     qualHtml = `<span style="background:${q.bg}; color:${q.colore}; padding: 5px 10px; border-radius: 6px; font-weight: bold; font-size:12px; box-shadow:0 2px 4px rgba(0,0,0,0.1);">${q.testo}</span>`;
                 }
                 tr += `<td>${qualHtml}</td>`;
@@ -670,15 +834,17 @@ function cambiaManche(nome) {
         const isGame = (manche === "Snooker (All-Around)" || manche === "Gambler (All-Around)");
         let grpFiltro = (cls === "Paragility" && document.getElementById('sel-gruppo')) ? document.getElementById('sel-gruppo').value : "TUTTI";
         
+        aggiornaCourseInfoBar(manche, cls, alt);
+        
         let head = document.getElementById('tab-head');
         let tbody = document.getElementById('tab-body');
         
         if (isGame) {
             head.innerHTML = `<tr><th>Rank</th><th width="55" style="text-align:center;">Ord.</th><th>Pett</th><th>Binomio / Club</th><th>Tempo</th><th>Score Punti</th><th>Esito</th></tr>`;
-        } else if (manche.includes("Biathlon")) {
-            head.innerHTML = `<tr><th>Rank</th><th width="55" style="text-align:center;">Ord.</th><th>Pett</th><th>Binomio / Club</th><th>Tempo</th><th>Err</th><th>Rif</th><th>Pen. Totali</th></tr>`;
+        } else if (manche.includes("Biathlon") || (manche.includes("Triathlon") && manche !== "Triathlon T3")) {
+            head.innerHTML = `<tr><th>Rank</th><th width="55" style="text-align:center;">Ord.</th><th>Pett</th><th>Binomio / Club</th><th>Tempo</th><th>Vel. (m/s)</th><th>Err</th><th>Rif</th><th>Score</th></tr>`;
         } else {
-            head.innerHTML = `<tr><th>Rank</th><th width="55" style="text-align:center;">Ord.</th><th>Pett</th><th>Binomio / Club</th><th>Tempo</th><th>Err</th><th>Rif</th><th>Pen. Totali</th><th>Qual.</th></tr>`;
+            head.innerHTML = `<tr><th>Rank</th><th width="55" style="text-align:center;">Ord.</th><th>Pett</th><th>Binomio / Club</th><th>Tempo</th><th>Vel. (m/s)</th><th>Err</th><th>Rif</th><th>Pen. Totali</th><th>Qual.</th></tr>`;
         }
 
         let atletiGara = [];
@@ -686,30 +852,12 @@ function cambiaManche(nome) {
         
         // SEZIONE TRIATHLON (T3 STAFFETTA A SQUADRE ESPLOSA IDENTICA AL GESTIONALE)
         if (manche === "Triathlon T3" && appData.squadre) {
-            head.innerHTML = `<tr><th width="50">Rank</th><th width="55" style="text-align:center;">Ord.</th><th>Squadra</th><th>Binomio</th><th width="100">Tempo (Squadra)</th><th width="80">Err</th><th width="80">Rif</th><th width="100">E/A</th></tr>`;
-            let filteredTeams = [...appData.squadre].filter(sq => divSel === "TUTTE" || sq.divisione === divSel);
+            let lunT3 = getLunghezzaPercorso(manche, "Senior", "Medium");
+            head.innerHTML = `<tr><th width="50">Rank</th><th width="55" style="text-align:center;">Ord.</th><th>Squadra</th><th>Binomio</th><th width="100">Tempo (Squadra)</th><th width="80">Vel. (m/s)</th><th width="80">Err</th><th width="80">Rif</th><th width="100">E/A</th></tr>`;
+            let filteredTeams = [...appData.squadre].filter(sq => sq && (divSel === "TUTTE" || sq.divisione === divSel));
             
             let teamScores = filteredTeams.map(sq => {
-                let penT3 = 0;
-                let m1 = sq.membri[0];
-                let d1 = appData.risultati[manche] && appData.risultati[manche][m1.pett] ? appData.risultati[manche][m1.pett] : {};
-                let tSquadra = parseFloat(formattaTempo(d1.tempo).replace(',','.')) || 0;
-                let p_dati = (appData.percorsi[manche] && appData.percorsi[manche]["Senior"] && appData.percorsi[manche]["Senior"]["Medium"]) ? appData.percorsi[manche]["Senior"]["Medium"] : {};
-                let tpsC = parseFloat((p_dati.tps || "45").replace(',', '.')) || 45.00;
-                let timePen = (tSquadra > 0 && tSquadra > tpsC) ? (tSquadra - tpsC) : 0;
-                
-                let isCompleted = (tSquadra > 0 || ['E','A','DIS','ABS'].includes(d1.esito));
-                if (isCompleted) {
-                    penT3 += tSquadra + timePen;
-                    sq.membri.forEach(m => {
-                        let d = appData.risultati[manche] && appData.risultati[manche][m.pett] ? appData.risultati[manche][m.pett] : {};
-                        if (['E','A','DIS','ABS'].includes(d.esito)) penT3 += 100;
-                        else penT3 += ((parseInt(d.err)||0)*5) + ((parseInt(d.rif)||0)*5);
-                    });
-                } else {
-                    penT3 = 300;
-                }
-                
+                let resT3 = calcolaScoreT3Squadra(sq);
                 let ord = 999;
                 for (let k = 0; k < sq.membri.length; k++) {
                     let c = appData.iscritti.find(x => String(x.pett) === String(sq.membri[k].pett));
@@ -718,12 +866,12 @@ function cambiaManche(nome) {
                         break;
                     }
                 }
-                return { sq: sq, score: penT3, completato: isCompleted, ord: ord, tSquadra: tSquadra };
+                return { sq: sq, score: resT3.score, completato: resT3.completato, ord: ord, tSquadra: resT3.tSquadra };
             });
 
             // Ordine delle righe in tabella: rigorosamente per Ordine di Partenza come nel Gestionale!
             teamScores.sort((a,b) => {
-                if (divSel === "TUTTE" && a.sq.divisione !== b.sq.divisione) {
+                if (divSel === "TUTTE" && a.sq && b.sq && a.sq.divisione !== b.sq.divisione) {
                     return a.sq.divisione === 'Small' ? -1 : 1;
                 }
                 return a.ord - b.ord;
@@ -740,8 +888,16 @@ function cambiaManche(nome) {
                 let sq = ts.sq;
                 let sortedDiv = teamScores.filter(x => x.sq.divisione === sq.divisione && x.completato).sort((a,b) => a.score - b.score);
                 let rankNum = ts.completato ? (sortedDiv.findIndex(x => x.sq.id === sq.id) + 1) : null;
-                let rBadge = rankNum ? `<div class="rank-badge ${rankNum<=3 ? 'rank-'+rankNum : ''}">${rankNum}</div>` : `<div class="rank-badge">-</div>`;
-                let scoreText = ts.score.toFixed(3).replace('.',',');
+                let divInd = (divSel === "TUTTE" && rankNum) ? ` <span style="font-size:14px; font-weight:bold; color:#212529;">${sq.divisione.substring(0,1).toUpperCase()}</span>` : "";
+                
+                let rankClass = "rank-badge";
+                if(rankNum===1) rankClass += " rank-1";
+                else if (rankNum===2) rankClass += " rank-2";
+                else if (rankNum===3) rankClass += " rank-3";
+                
+                let rBadge = rankNum ? `<div class="${rankClass}" style="width:auto; padding:0 8px; border-radius:15px;">${rankNum} ${divInd}</div>` : `<div class="rank-badge" style="width:35px; padding:0; border-radius:50%;">-</div>`;
+                let scoreText = ts.completato ? ts.score.toFixed(3).replace('.',',') : "INC";
+                let velSq = calcolaVelocita(lunT3, ts.tSquadra, false);
                 
                 let tr1 = `<tr style="border-top:3px solid #004085; background:#f8f9fa;">
                     <td rowspan="3" style="vertical-align:middle; text-align:center;">${rBadge}</td>
@@ -767,7 +923,7 @@ function cambiaManche(nome) {
                     
                     let timeInput = "";
                     if (i === 0) {
-                        timeInput = `<td rowspan="3" style="vertical-align:middle; text-align:center;"><b style="font-size:18px;">${tempoSqText}</b></td>`;
+                        timeInput = `<td rowspan="3" style="vertical-align:middle; text-align:center;"><b style="font-size:18px;">${tempoSqText}</b></td><td rowspan="3" style="vertical-align:middle; text-align:center; font-weight:bold; color:#495057;">${velSq}</td>`;
                     }
                     
                     let row = `<td style="${colorTxt}"><b>[${c.pett}] ${c.conduttore} - ${c.cane}</b></td>
@@ -785,6 +941,7 @@ function cambiaManche(nome) {
         // SEZIONE TRIATHLON (T1 / T2)
         else if (manche.startsWith("Triathlon") && appData.squadre) {
             appData.squadre.forEach(sq => {
+                if(!sq) return;
                 sq.membri.forEach(m => {
                     let c = appData.iscritti.find(x => String(x.pett) === String(m.pett));
                     if (c) {
@@ -829,14 +986,16 @@ function cambiaManche(nome) {
         });
 
         if (atletiGara.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="9" align="center" style="padding: 30px; font-weight:bold; color:#6c757d;">Nessun atleta in questa categoria.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="10" align="center" style="padding: 30px; font-weight:bold; color:#6c757d;">Nessun atleta in questa categoria.</td></tr>`;
             return;
         }
 
-        let p_dati = (appData.percorsi[manche] && appData.percorsi[manche][cls] && appData.percorsi[manche][cls][alt]) ? appData.percorsi[manche][cls][alt] : {};
-        let tpsC = parseFloat((p_dati.tps || "45").replace(',', '.')) || 45.00;
         let isBiathlon = manche.includes("Biathlon");
         let isTria = manche.includes("Triathlon");
+        let clsDB = isTria ? "Senior" : cls;
+        let p_dati = (appData.percorsi[manche] && appData.percorsi[manche][clsDB] && appData.percorsi[manche][clsDB][alt]) ? appData.percorsi[manche][clsDB][alt] : {};
+        let tpsC = parseFloat((p_dati.tps || "45").replace(',', '.')) || 45.00;
+        let lunPerc = getLunghezzaPercorso(manche, clsDB, alt);
 
         let listaElaborata = [];
         
@@ -844,13 +1003,16 @@ function cambiaManche(nome) {
             let d = appData.risultati[manche] && appData.risultati[manche][c.pett] ? appData.risultati[manche][c.pett] : {tempo:"", esito:""};
             let floatT = parseFloat(formattaTempo(d.tempo).replace(',','.')) || 0;
             let hasT = (floatT > 0);
-            let isOut = ['E','A','DIS','ABS'].includes(d.esito);
+            let isOutManual = ['E','A','DIS','ABS'].includes(d.esito);
+            let tpmCheck = (!isGame && !isTria && !isOutManual && hasT) ? checkTPM(manche, cls, alt, floatT) : { tpm: null, isFTMax: false };
+            let isFTMax = tpmCheck.isFTMax;
+            let isOut = isOutManual || isFTMax;
             let ordStart = atletiGara.findIndex(x => String(x.pett) === String(c.pett)) + 1;
             
-            let scoreF = 0; let testoRisultato = "-";
+            let scoreF = 0; let testoRisultato = "-"; let isNC = false; let velStr = "-";
             
             if (isOut) {
-                testoRisultato = d.esito;
+                testoRisultato = isFTMax ? (isBiathlon ? "E (TPM)" : "E") : d.esito;
             } else if (hasT) {
                 if (isGame) {
                     scoreF = parseInt(d.punti)||0;
@@ -859,31 +1021,36 @@ function cambiaManche(nome) {
                     let timePen = (!isTria && floatT > tpsC) ? (floatT - tpsC) : 0;
                     scoreF = floatT + ((parseFloat(d.err)||0)*5) + ((parseFloat(d.rif)||0)*5) + timePen;
                     testoRisultato = scoreF.toFixed(3).replace('.', ',');
+                    velStr = calcolaVelocita(lunPerc, floatT, false);
                 } else {
                     let timePen = floatT > tpsC ? (floatT - tpsC) : 0;
                     scoreF = ((parseFloat(d.err)||0)*5) + ((parseFloat(d.rif)||0)*5) + timePen;
                     testoRisultato = scoreF.toFixed(3).replace('.', ',');
+                    isNC = isQualificaNC(scoreF, false);
+                    velStr = calcolaVelocita(lunPerc, floatT, false);
                 }
             }
 
             listaElaborata.push({
                 caneOrig: c, datiCorsa: d,
                 gruppo: c.gruppo || "Gruppo 1",
-                hasT: hasT, isOut: isOut, t: floatT,
+                hasT: hasT, isOut: isOut, isFTMax: isFTMax, isNC: isNC,
+                esitoEff: isFTMax ? "E" : d.esito,
+                velStr: velStr, t: floatT,
                 scoreF: scoreF, textRisultato: testoRisultato,
                 ordStart: ordStart
             });
         });
 
         let sortFn = (a,b) => {
-            if(a.isOut && !b.isOut) return 1;
-            if(!a.isOut && b.isOut) return -1;
-            if(!a.hasT && b.hasT) return 1;
-            if(a.hasT && !b.hasT) return -1;
-            if(!a.hasT && !b.hasT) {
+            let aCat = (!a.hasT && !a.isOut) ? 3 : (a.isOut ? 2 : (a.isNC ? 1 : 0));
+            let bCat = (!b.hasT && !b.isOut) ? 3 : (b.isOut ? 2 : (b.isNC ? 1 : 0));
+            if (aCat !== bCat) return aCat - bCat;
+            if (aCat === 3) {
                 if (a.ordStart !== b.ordStart) return a.ordStart - b.ordStart;
                 return (parseInt(a.caneOrig.pett) || 999) - (parseInt(b.caneOrig.pett) || 999);
             }
+            if (aCat === 2) return 0;
             if (isGame) {
                 if (b.scoreF !== a.scoreF) return b.scoreF - a.scoreF;
                 return a.t - b.t;
@@ -900,25 +1067,29 @@ function cambiaManche(nome) {
             aParagility.forEach(grp => {
                 let cGrp = listaElaborata.filter(x => x.gruppo === grp && (x.hasT || x.isOut)).sort(sortFn);
                 if (cGrp.length > 0) {
-                    htmlOut += `<tr style="background:#e2d9f3;"><td colspan="9" style="font-weight:900; color:#4a2b82; font-size:15px; padding:10px 15px;">🏆 CLASSIFICA ${grp.toUpperCase()} — ALTEZZA: ${alt.toUpperCase()}</td></tr>`;
-                    cGrp.forEach((item, idx) => {
-                        htmlOut += creaRigaTabellaHTML(item, idx + 1, isGame, cls, manche);
+                    htmlOut += `<tr style="background:#e2d9f3;"><td colspan="10" style="font-weight:900; color:#4a2b82; font-size:15px; padding:10px 15px;">🏆 CLASSIFICA ${grp.toUpperCase()} — ALTEZZA: ${alt.toUpperCase()}</td></tr>`;
+                    let rkG = 1;
+                    cGrp.forEach((item) => {
+                        let rk = (item.hasT && !item.isOut && !item.isNC) ? (rkG++) : null;
+                        htmlOut += creaRigaTabellaHTML(item, rk, isGame, cls, manche);
                     });
                 }
             });
             let inAttesa = listaElaborata.filter(x => !x.hasT && !x.isOut).sort(sortFn);
             if (inAttesa.length > 0) {
-                htmlOut += `<tr style="background:#e9ecef;"><td colspan="9" style="font-weight:900; color:#495057; font-size:14px; padding:10px 15px;">⏳ ORDINE DI PARTENZA UNIFICATO — ALTEZZA: ${alt.toUpperCase()} (Tutti i Gruppi)</td></tr>`;
-                inAttesa.forEach((item, idx) => {
-                    htmlOut += creaRigaTabellaHTML(item, idx + 1, isGame, cls, manche);
+                htmlOut += `<tr style="background:#e9ecef;"><td colspan="10" style="font-weight:900; color:#495057; font-size:14px; padding:10px 15px;">⏳ ORDINE DI PARTENZA UNIFICATO — ALTEZZA: ${alt.toUpperCase()} (Tutti i Gruppi)</td></tr>`;
+                inAttesa.forEach((item) => {
+                    htmlOut += creaRigaTabellaHTML(item, null, isGame, cls, manche);
                 });
             }
             tbody.innerHTML = htmlOut;
         } else {
             listaElaborata.sort(sortFn);
             let htmlOut = "";
-            listaElaborata.forEach((item, index) => {
-                htmlOut += creaRigaTabellaHTML(item, index + 1, isGame, cls, manche);
+            let rkC = 1;
+            listaElaborata.forEach((item) => {
+                let rk = (item.hasT && !item.isOut && !item.isNC) ? (rkC++) : null;
+                htmlOut += creaRigaTabellaHTML(item, rk, isGame, cls, manche);
             });
             tbody.innerHTML = htmlOut;
         }
@@ -989,13 +1160,13 @@ function cambiaManche(nome) {
     }
     
     function getTimePlusFaults(m, p, forcedClass = null) { 
-        if (!appData.risultati[m]) return {dq: true, val: 100, pen: 100, hasRun: false, isOut: false, esito: ""};
+        if (!appData.risultati[m]) return {dq: true, val: 100, pen: 100, hasRun: false, isOut: false, isFTMax: false, esito: ""};
         let d = appData.risultati[m][p];
-        if (!d) return {dq: true, val: 100, pen: 100, hasRun: false, isOut: false, esito: ""};
-        if (['E','A','DIS','ABS'].includes(d.esito)) return {dq: true, val: 100, pen: 100, hasRun: true, isOut: true, esito: d.esito}; 
+        if (!d) return {dq: true, val: 100, pen: 100, hasRun: false, isOut: false, isFTMax: false, esito: ""};
+        if (['E','A','DIS','ABS'].includes(d.esito)) return {dq: true, val: 100, pen: 100, hasRun: true, isOut: true, isFTMax: false, esito: d.esito}; 
         let strT = formattaTempo(d.tempo);
         let t = parseFloat(strT.replace(',','.')) || 0;
-        if (t === 0) return {dq: true, val: 100, pen: 100, hasRun: false, isOut: false, esito: ""}; 
+        if (t === 0) return {dq: true, val: 100, pen: 100, hasRun: false, isOut: false, isFTMax: false, esito: ""}; 
         let isTria = m.includes('Triathlon');
         let timePen = 0;
         if (!isTria) { 
@@ -1007,6 +1178,10 @@ function cambiaManche(nome) {
                 else if (!forcedClass) cls = isc.classe;
                 alt = getCategoriaEffettiva(isc, cls);
             } 
+            let tpmRes = checkTPM(m, cls, alt, t);
+            if (tpmRes.isFTMax) {
+                return {dq: true, val: 100, pen: 100, hasRun: true, isOut: true, isFTMax: true, esito: "E"};
+            }
             let p_dati = (appData.percorsi[m] && appData.percorsi[m][cls] && appData.percorsi[m][cls][alt]) ? appData.percorsi[m][cls][alt] : {};
             if ((!p_dati || !p_dati.tps || p_dati.tps === "-") && isc && isc.isVet) {
                 let fallbackAlt = isc.cat || "Large";
@@ -1016,10 +1191,11 @@ function cambiaManche(nome) {
             if (t > tpsC) timePen = t - tpsC; 
         }
         let penPura = ((parseInt(d.err)||0)*5) + ((parseInt(d.rif)||0)*5) + timePen;
-        return {dq: false, val: t + penPura, pen: penPura, hasRun: true, isOut: false, esito: ""}; 
+        return {dq: false, val: t + penPura, pen: penPura, hasRun: true, isOut: false, isFTMax: false, esito: ""}; 
     }
 
     function disegnaClassificaFinale(tipo, cls, alt) {
+        aggiornaCourseInfoBar(tipo, cls, alt);
         let head = document.getElementById('tab-head');
         let tbody = document.getElementById('tab-body');
         tbody.innerHTML = "";
@@ -1135,45 +1311,22 @@ function cambiaManche(nome) {
         }
         else if (tipo === "🏆 Triathlon") {
             let divSel = document.getElementById('sel-div') ? document.getElementById('sel-div').value : "TUTTE";
-            head.innerHTML = `<tr><th>Rank</th><th>Squadra & Div.</th><th>Conduttori a Podio</th><th colspan="2">Triathlon Score</th><th>Stato</th></tr>`;
+            let attiveLabel = getManchesTriathlonAttiveLive().map(m => m.replace('Triathlon ', '')).join(' + ');
+            head.innerHTML = `<tr><th>Rank</th><th>Squadra & Div.</th><th>Conduttori a Podio</th><th colspan="2">Triathlon Score (${attiveLabel})</th><th>Stato</th></tr>`;
             if (!appData.squadre || appData.squadre.length === 0) {
                 tbody.innerHTML = `<tr><td colspan="6" align="center" style="padding:30px; font-weight:bold; color:#dc3545;">Nessuna squadra iscritta.</td></tr>`;
                 return;
             }
             
-            let manche = 'Triathlon T3';
-            let filteredTeams = appData.squadre.filter(sq => divSel === "TUTTE" || sq.divisione === divSel);
+            let filteredTeams = appData.squadre.filter(sq => sq && (divSel === "TUTTE" || sq.divisione === divSel));
             let cl = filteredTeams.map(sq => {
-                let t = 0;
-                
-                let m1 = sq.membri[0];
-                let d1 = appData.risultati[manche] && appData.risultati[manche][m1.pett] ? appData.risultati[manche][m1.pett] : {};
-                let tSquadra = parseFloat(formattaTempo(d1.tempo).replace(',','.')) || 0;
-                let p_dati = (appData.percorsi[manche] && appData.percorsi[manche]["Senior"] && appData.percorsi[manche]["Senior"]["Medium"]) ? appData.percorsi[manche]["Senior"]["Medium"] : {};
-                let tpsC = parseFloat((p_dati.tps || "45").replace(',', '.')) || 45.00;
-                let timePen = (tSquadra > 0 && tSquadra > tpsC) ? (tSquadra - tpsC) : 0;
-                
-                let isCompleted = (tSquadra > 0 || ['E','A','DIS','ABS'].includes(d1.esito));
-                
-                if (isCompleted) {
-                    t += tSquadra + timePen;
-                    sq.membri.forEach(m => {
-                        let d = appData.risultati['Triathlon T3'] && appData.risultati['Triathlon T3'][m.pett] ? appData.risultati['Triathlon T3'][m.pett] : null;
-                        if (d && (d.tempo || ['E','A','DIS','ABS'].includes(d.esito))) {
-                            if (['E','A','DIS','ABS'].includes(d.esito)) t += 100;
-                            else t += ((parseInt(d.err)||0)*5) + ((parseInt(d.rif)||0)*5);
-                        } else t += 100;
-                    });
-                } else {
-                    t += 300;
-                }
-                
+                let calc = calcolaScoreTotaleTriathlon(sq);
                 let roaster = [];
                 sq.membri.concat(sq.storico || []).forEach(m => {
                     let c = appData.iscritti.find(x => String(x.pett) === String(m.pett));
                     if (c) roaster.push(c.conduttore);
                 });
-                return { ...sq, scoreF: t, roaster: roaster.join(", "), comp: isCompleted };
+                return { ...sq, scoreF: calc.score, roaster: roaster.join(", "), comp: calc.completato, dettaglio: calc.dettaglio, manchesCount: calc.manchesAttive.length };
             });
             let htmlOut = "";
             let divDaMostrare = divSel === "TUTTE" ? ["Small", "Large"] : [divSel];
@@ -1184,17 +1337,20 @@ function cambiaManche(nome) {
                     return a.scoreF - b.scoreF;
                 });
                 if (cDiv.length > 0) {
-                    htmlOut += `<tr style="background:#e2d9f3;"><td colspan="6" style="font-weight:900; color:#4a2b82; font-size:16px; padding:12px 15px;">🏆 CLASSIFICA TRIATHLON - DIVISIONE ${div.toUpperCase()}</td></tr>`;
-                    cDiv.forEach((r,i) => {
-                        let rBadge = r.comp ? `<div class="rank-badge ${i<3 ? 'rank-'+(i+1) : ''}">${i+1}</div>` : `-`;
+                    htmlOut += `<tr style="background:#e2d9f3;"><td colspan="6" style="font-weight:900; color:#4a2b82; font-size:16px; padding:12px 15px;">🏆 CLASSIFICA TRIATHLON (${attiveLabel}) - DIVISIONE ${div.toUpperCase()}</td></tr>`;
+                    let rankIdx = 1;
+                    cDiv.forEach((r) => {
+                        let rNum = r.comp ? (rankIdx++) : null;
+                        let rBadge = rNum ? `<div class="rank-badge ${rNum<=3 ? 'rank-'+rNum : ''}">${rNum}</div>` : `-`;
                         let bgRow = r.comp ? "background-color: #f8fff9;" : "background-color: #fff;";
                         let scoreText = r.comp ? r.scoreF.toFixed(3).replace('.',',') : "INCOMPLETA";
                         let colorScore = r.comp ? "var(--primary)" : "#6c757d";
+                        let detHtml = (r.manchesCount > 1) ? `<br><small style="color:#6c757d;">${r.dettaglio}</small>` : "";
                         htmlOut += `<tr style="${bgRow} border-top:1px solid #ced4da;">
                             <td>${rBadge}</td>
                             <td><b style="font-size:18px; color:var(--primary);">${r.nome}</b><br><span class="badge-wildcard" style="background:#0d6efd; color:white; margin-left:0;">${r.divisione.toUpperCase()}</span></td>
                             <td><div style="font-size:14px; font-weight:bold; color:#495057;">${r.roaster}</div></td>
-                            <td colspan="2"><b style="font-size:22px; color:${colorScore};">${scoreText}</b></td>
+                            <td colspan="2"><b style="font-size:22px; color:${colorScore};">${scoreText}</b>${detHtml}</td>
                             <td>${r.comp ? `<span style="background:var(--success); color:white; padding:4px 8px; border-radius:4px; font-weight:bold; font-size:12px;">CHIUSO</span>` : `<span style="background:var(--warning); color:black; padding:4px 8px; border-radius:4px; font-weight:bold; font-size:12px;">ATTESA</span>`}</td>
                         </tr>`;
                     });
